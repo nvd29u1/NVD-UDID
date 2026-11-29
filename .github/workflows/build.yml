@@ -1,0 +1,81 @@
+# Build NVD UDID 1.0 trên macOS rồi ký adhoc.
+#
+# Build trực tiếp bằng swiftc (không cần Xcode project):
+# biên dịch Sources/*.swift với iOS SDK, đóng gói .app, ký adhoc
+# bằng codesign, nén thành IPA. LiveContainer ký lại guest khi cài
+# nên ký adhoc là đủ.
+#
+# Chạy tay: Actions -> Build NVD UDID IPA (macOS) -> Run workflow.
+# Không tự chạy khi push (chỉ workflow_dispatch).
+
+name: Build NVD UDID IPA (macOS)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Select newest non-beta Xcode
+        run: |
+          set -euo pipefail
+          best_path=""
+          best_ver=""
+          for app in /Applications/Xcode*.app; do
+            [ -d "$app" ] || continue
+            info="$app/Contents/Info.plist"
+            [ -f "$info" ] || continue
+            case "$(printf '%s' "$app" | tr '[:upper:]' '[:lower:]')" in
+              *beta*|*_rc*) continue ;;
+            esac
+            ver="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$info" 2>/dev/null || true)"
+            [ -n "$ver" ] || continue
+            if [ -z "$best_ver" ] || [ "$(printf '%s\n%s\n' "$best_ver" "$ver" | sort -V | tail -1)" = "$ver" ]; then
+              best_ver="$ver"
+              best_path="$app"
+            fi
+          done
+          if [ -z "$best_path" ]; then
+            echo "::error::No non-beta Xcode found"
+            exit 1
+          fi
+          echo "Selected Xcode $best_ver at $best_path"
+          sudo xcode-select -s "$best_path"
+          xcodebuild -version
+
+      - name: Ensure iOS platform is installed
+        run: xcodebuild -downloadPlatform iOS || true
+
+      - name: Build IPA
+        run: bash build.sh
+
+      - name: Verify IPA
+        run: |
+          set -euo pipefail
+          mkdir -p verify && ditto -x -k NVD-UDID-1.0-VN-pig-adhoc.ipa verify
+          test -d verify/Payload/NVDUDID.app
+          test -d verify/Payload/NVDUDID.app/_CodeSignature
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' verify/Payload/NVDUDID.app/Info.plist)" = "1.0"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' verify/Payload/NVDUDID.app/Info.plist)" = "1"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' verify/Payload/NVDUDID.app/Info.plist)" = "com.NVD.udid"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' verify/Payload/NVDUDID.app/Info.plist)" = "NVD UDID"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' verify/Payload/NVDUDID.app/Info.plist)" = "15.0"
+          test -z "$(unzip -l NVD-UDID-1.0-VN-pig-adhoc.ipa | grep '\.part' || true)"
+          strings verify/Payload/NVDUDID.app/NVDUDID | grep -q MGCopyAnswer
+          strings verify/Payload/NVDUDID.app/NVDUDID | grep -q UniqueDeviceID
+          strings verify/Payload/NVDUDID.app/NVDUDID | grep -q InverseDeviceID
+          codesign -dvvv verify/Payload/NVDUDID.app 2>&1 | tail -5
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nvd-udid-1.0
+          path: NVD-UDID-1.0-VN-pig-adhoc.ipa
+          if-no-files-found: error

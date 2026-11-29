@@ -1,0 +1,6 @@
+NVDUDID
+NVDUDID.app
+Payload/
+*.ipa
+verify/
+.DS_Store
